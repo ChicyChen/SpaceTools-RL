@@ -118,7 +118,10 @@ def initialize_tools_from_config(tools_config_file):
                     if tool_config.get("tool_schema", None) is None:
                         tool_schema = None
                     else:
-                        tool_schema_dict = OmegaConf.to_container(tool_config.tool_schema, resolve=True)
+                        # resolve=False to avoid OmegaConf interpreting ${...}
+                        # patterns in tool descriptions as interpolation variables
+                        # (e.g. "${obj_name}_detections" in tool docstrings).
+                        tool_schema_dict = OmegaConf.to_container(tool_config.tool_schema, resolve=False)
                         tool_schema = OpenAIFunctionToolSchema.model_validate(tool_schema_dict)
                     tool = tool_cls(
                         config=OmegaConf.to_container(tool_config.config, resolve=True),

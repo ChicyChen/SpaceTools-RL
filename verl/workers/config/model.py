@@ -106,6 +106,11 @@ class HFModelConfig(BaseConfig):
     # custom chat template for the model
     custom_chat_template: Optional[str] = None
 
+    # Freeze specific sub-modules during training
+    freeze_language_model: bool = False
+    freeze_vision_model: bool = False
+    freeze_vision_projection: bool = False
+
     external_lib: Optional[str] = None
 
     override_config: dict = field(default_factory=dict)

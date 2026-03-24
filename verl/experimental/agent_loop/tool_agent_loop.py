@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from enum import Enum
 from typing import Any, Optional
 from uuid import uuid4
@@ -39,6 +40,43 @@ from verl.workers.rollout.replica import TokenOutput
 
 logger = logging.getLogger(__file__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
+
+
+_VARIABLE_RE = re.compile(r"\$([a-zA-Z_][a-zA-Z0-9_]*)")
+
+
+def _resolve_variables(data: Any, context_vars: dict[str, Any]) -> Any:
+    """Recursively resolve ``$variable_name`` references in *data*.
+
+    If a string is exactly ``"$var_name"`` and the variable exists, the
+    variable's value is returned directly (preserving type — e.g. numpy
+    arrays, floats).  If a string contains ``$var_name`` mixed with other
+    text, the variable is substituted as its ``str()`` representation.
+
+    Dicts, lists, and tuples are traversed recursively.  Other types are
+    returned unchanged.
+    """
+    if isinstance(data, str):
+        # Exact match → return the raw value (preserves ndarray, float, etc.)
+        m = _VARIABLE_RE.fullmatch(data)
+        if m and m.group(1) in context_vars:
+            return context_vars[m.group(1)]
+        # Partial match → string interpolation
+        if "$" in data:
+            def _replace(match: re.Match) -> str:
+                name = match.group(1)
+                if name in context_vars:
+                    return str(context_vars[name])
+                return match.group(0)  # leave unknown $refs as-is
+            return _VARIABLE_RE.sub(_replace, data)
+        return data
+    elif isinstance(data, dict):
+        return {k: _resolve_variables(v, context_vars) for k, v in data.items()}
+    elif isinstance(data, list):
+        return [_resolve_variables(item, context_vars) for item in data]
+    elif isinstance(data, tuple):
+        return tuple(_resolve_variables(item, context_vars) for item in data)
+    return data
 
 
 class AgentState(Enum):
@@ -87,6 +125,11 @@ class AgentData:
         self.tool_calls: list[FunctionCall] = []
 
         self.routed_experts = None
+
+        # Variables stored by tools for cross-tool $variable references.
+        # Keys are variable names (without $), values are the actual data
+        # (e.g., numpy arrays, floats) already resolved from any Ray ObjectRefs.
+        self.context_vars: dict[str, Any] = {}
 
         # Extra fields for dynamic addition, e.g., tool session data
         self.extra_fields: dict[str, Any] = {}
@@ -291,9 +334,20 @@ class ToolAgentLoop(AgentLoopBase):
         with simple_timer("tool_calls", agent_data.metrics):
             responses = await asyncio.gather(*tasks)
 
-        # Process tool responses and update multi_modal_data
-        # Removed: agent_data.new_images_this_turn = []
-        for tool_response, tool_reward, _ in responses:
+        # Process tool responses, update multi_modal_data, and store variables
+        for tool_response, tool_reward, res_metrics in responses:
+            # Store variables returned by tool for cross-tool $variable resolution
+            if isinstance(res_metrics, dict) and "variables" in res_metrics:
+                for var_entry in res_metrics["variables"]:
+                    value = var_entry["value"]
+                    # Resolve Ray ObjectRefs to actual values
+                    try:
+                        import ray
+                        if ray.is_initialized() and isinstance(value, ray.ObjectRef):
+                            value = ray.get(value)
+                    except ImportError:
+                        pass
+                    agent_data.context_vars[var_entry["name"]] = value
             # Create message from tool response
             if tool_response.image or tool_response.video:
                 # Multi-modal content with structured format
@@ -426,6 +480,11 @@ class ToolAgentLoop(AgentLoopBase):
             # TODO: append malformed tool_call to the prompt: invalid function name or arguments
             tool_name = tool_call.name
             tool_args = json.loads(tool_call.arguments)
+
+            # Resolve $variable references in tool arguments using stored context_vars
+            if agent_data.context_vars:
+                tool_args = _resolve_variables(tool_args, agent_data.context_vars)
+
             tool = self.tools[tool_name]
             kwargs = tools_kwargs.get(tool_name, {})
             instance_id, _ = await tool.create(create_kwargs=kwargs.get("create_kwargs", {}))

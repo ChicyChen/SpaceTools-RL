@@ -19,7 +19,7 @@ from enum import Enum
 from typing import Any, Optional
 
 import torch
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from transformers import PreTrainedTokenizer, PreTrainedTokenizerFast, ProcessorMixin
 
 from verl.tools.schemas import OpenAIFunctionToolCall, OpenAIFunctionToolSchema, ToolResponse
@@ -94,6 +94,7 @@ class AsyncRolloutRequest(BaseModel):
     tool_schemas: Optional[list[OpenAIFunctionToolSchema]] = None
     tools_kwargs: dict[str, Any] = {}
     interaction_kwargs: dict[str, Any] = {}
+    context_vars: dict[str, Any] = Field(default_factory=dict)  # Store variables from tool outputs for cross-tool references
     input_ids: Optional[torch.Tensor] = None
     prompt_ids: Optional[torch.Tensor] = None
     response_ids: Optional[torch.Tensor] = None

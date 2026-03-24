@@ -24,6 +24,16 @@ trust_remote_code: False
 # custom chat template for the model
 custom_chat_template: null
 
+# Freeze specific sub-modules of the model during training
+# Set to true to keep the language model weights fixed
+freeze_language_model: false
+
+# Set to true to keep the vision encoder (ViT) weights fixed
+freeze_vision_model: false
+
+# Set to true to keep the vision-language projection weights fixed
+freeze_vision_projection: false
+
 # whether to use external libs for the model
 external_lib: null
 

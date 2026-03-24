@@ -136,9 +136,10 @@ def load_reward_manager(config: DictConfig, tokenizer: Any, **reward_kwargs: Any
                 sandbox_fusion_url=sandbox_url,
                 concurrent_semaphore=_concurrent_semaphore,
                 memory_limit_mb=memory_limit_mb,
+                training_args=config,
             )
         else:
-            final_compute_score = default_compute_score
+            final_compute_score = partial(default_compute_score, training_args=config)
 
     # Instantiate and return the reward manager with the specified parameters
     return reward_manager_cls(

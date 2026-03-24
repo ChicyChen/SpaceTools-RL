@@ -203,6 +203,35 @@ trainer:
   #  mode: "auto", "enable", or "disable"
   use_legacy_worker_impl: auto
 
+  # ---- SpaceTools custom training flags ----
+
+  # Whether to save full multi-turn conversation trajectories during validation
+  validation_save_trajectory: false
+
+  # Point evaluation method for spatial grounding tasks
+  point_evaluation_method: "convex_hull"
+
+  # Clip point reward to 1 if first point lies inside gt convex hull (training only)
+  point_clip_one: false
+
+  # Whether to use strict point format (training only)
+  strict_point_format: false
+
+  # Use MSE loss for bounding-box reward when training on PredictMinMax data (training only)
+  bbox_evaluation_mse: false
+
+  # Convert bounding boxes to rectangles for evaluation (training only)
+  bbox_convert_rectangle: false
+
+  # Apply collapse penalty in reward scoring
+  collapse_penalty: false
+
+  # Format score weight for structured output
+  format_score: 0.0
+
+  # Allow fallback to last response for answer extraction
+  allow_last_response_fallback: false
+
 # profiler configs
 global_profiler:
 

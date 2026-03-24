@@ -193,6 +193,10 @@ class RLHFDataset(Dataset):
 
                 def doc2len(doc) -> int:
                     try:
+                        # Extract images/videos BEFORE _build_messages (which pops them from doc)
+                        raw_images = doc.get(image_key, None)
+                        raw_videos = doc.get(video_key, None)
+
                         messages = self._build_messages(doc)
                         # pass tool schemas if available so the processor can format prompts
                         apply_kwargs = dict(**self.apply_chat_template_kwargs)
@@ -202,20 +206,20 @@ class RLHFDataset(Dataset):
                         raw_prompt = self.processor.apply_chat_template(
                             messages, add_generation_prompt=True, tokenize=False, **apply_kwargs
                         )
-                        if image_key in doc and doc[image_key]:
+                        if raw_images is not None and len(raw_images) > 0:
                             images = [
-                                process_image(image, image_patch_size=self.image_patch_size) for image in doc[image_key]
+                                process_image(image, image_patch_size=self.image_patch_size) for image in raw_images
                             ]
                         else:
                             images = None
 
-                        if video_key in doc and doc[video_key]:
+                        if raw_videos is not None and len(raw_videos) > 0:
                             videos, video_metadata = zip(
                                 *[
                                     process_video(
                                         video, image_patch_size=self.image_patch_size, return_video_metadata=True
                                     )
-                                    for video in doc[video_key]
+                                    for video in raw_videos
                                 ],
                                 strict=True,
                             )
@@ -286,6 +290,21 @@ class RLHFDataset(Dataset):
 
         return self.__dict__.copy()
 
+    def _save_offending_assistant(self, messages: list):
+        """Save assistant messages that caused template rendering failures to a file for debugging."""
+        import json
+        import random
+
+        rand_suffix = random.randint(0, 1_000_000_000)
+        filename = f"assistant_message_{rand_suffix}.json"
+
+        try:
+            with open(filename, "w", encoding="utf-8") as f:
+                json.dump(messages, f, ensure_ascii=False, indent=2)
+            logger.error("Saved offending assistant message(s) to %s", filename)
+        except Exception as save_err:
+            logger.error("Failed to save offending assistant message: %s", save_err)
+
     def __len__(self):
         return len(self.dataframe)
 
@@ -326,12 +345,15 @@ class RLHFDataset(Dataset):
                     if isinstance(image, Image.Image):
                         image = image.convert("RGB")
                         content_list.append({"type": "image", "image": image})
+                    elif isinstance(image, str):
+                        # String path or URL — wrap in dict for fetch_image compatibility
+                        content_list.append({"type": "image", "image": image})
                     elif isinstance(image, dict):
                         if "bytes" in image:
                             image["image"] = Image.open(BytesIO(image["bytes"]))
                         content_list.append({"type": "image", **image})
                     else:
-                        raise TypeError(f"image must be dict or PIL.Image, unsupported image type: {type(image)}")
+                        raise TypeError(f"image must be dict, str, or PIL.Image, unsupported image type: {type(image)}")
                     image_offset += 1
                 elif segment == "<video>":
                     assert video_offset < len(videos), f"video_offset {video_offset} >= len(videos) {len(videos)}"

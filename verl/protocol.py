@@ -184,16 +184,28 @@ def _deep_equal(a: Any, b: Any, visited: set[int]) -> bool:
     return result
 
 
-def union_numpy_dict(tensor_dict1: dict[str, np.ndarray], tensor_dict2: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+def union_numpy_dict(
+    tensor_dict1: dict[str, np.ndarray],
+    tensor_dict2: dict[str, np.ndarray],
+    override_keys: list[str] | None = None,
+) -> dict[str, np.ndarray]:
+    if override_keys is None:
+        override_keys = []
+
     for key, val in tensor_dict2.items():
         if key in tensor_dict1:
             assert isinstance(tensor_dict2[key], np.ndarray)
             assert isinstance(tensor_dict1[key], np.ndarray)
-            # to properly deal with nan and object type
-            assert _deep_equal(tensor_dict1[key], tensor_dict2[key], visited=set()), (
-                f"`{key}` in tensor_dict1 and tensor_dict2 are not the same object."
-            )
-        tensor_dict1[key] = val
+            if key in override_keys:
+                # For override keys, just take the value from tensor_dict2
+                tensor_dict1[key] = val
+            else:
+                # to properly deal with nan and object type
+                assert _deep_equal(tensor_dict1[key], tensor_dict2[key], visited=set()), (
+                    f"`{key}` in tensor_dict1 and tensor_dict2 are not the same object."
+                )
+        else:
+            tensor_dict1[key] = val
 
     return tensor_dict1
 
@@ -777,7 +789,7 @@ class DataProto:
 
         return self
 
-    def union(self, other: "DataProto") -> "DataProto":
+    def union(self, other: "DataProto", override_keys: list[str] | None = None) -> "DataProto":
         """Union with another DataProto. Union batch and meta_info separately.
         Throw an error if
 
@@ -787,12 +799,15 @@ class DataProto:
 
         Args:
             other (DataProto): another DataProto to union
+            override_keys: keys in non_tensor_batch where tensor_dict2 values
+                should silently replace tensor_dict1 values (e.g. multi_modal_data
+                that changes across rollout turns).
 
         Returns:
             DataProto: the DataProto after union
         """
         self.batch = union_tensor_dict(self.batch, other.batch)
-        self.non_tensor_batch = union_numpy_dict(self.non_tensor_batch, other.non_tensor_batch)
+        self.non_tensor_batch = union_numpy_dict(self.non_tensor_batch, other.non_tensor_batch, override_keys=override_keys)
         self.meta_info = union_two_dict(self.meta_info, other.meta_info)
         return self
 

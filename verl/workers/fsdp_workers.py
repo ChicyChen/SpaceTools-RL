@@ -537,6 +537,27 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
                 if self.rank == 0:
                     print("[actor model] No vision tower found.")
 
+        # Optional: freeze sub-modules according to configuration flags
+        freeze_lm = self.config.model.get("freeze_language_model", False)
+        freeze_vm = self.config.model.get("freeze_vision_model", False)
+        freeze_vproj = self.config.model.get("freeze_vision_projection", False)
+
+        if hasattr(actor_module, "freeze") and (freeze_lm or freeze_vm or freeze_vproj):
+            try:
+                actor_module.freeze(
+                    freeze_language_model=freeze_lm,
+                    freeze_vision_model=freeze_vm,
+                    freeze_vision_projection=freeze_vproj,
+                )
+                if self.rank == 0:
+                    print(
+                        f"[verl] Freeze flags - language_model:{freeze_lm} "
+                        f"vision_model:{freeze_vm} vision_proj:{freeze_vproj}"
+                    )
+            except Exception as e:
+                if self.rank == 0:
+                    print(f"[verl] Warning: freeze() call failed: {e}")
+
         # Apply QAT before FSDP wrapping (actor only)
         if role == "actor" and self._qat_enabled:
             actor_module = apply_qat(actor_module, self.qat_config)

@@ -51,8 +51,12 @@ class NaiveRewardManager(RewardManagerBase):
         extra_info["num_turns"] = num_turns
         extra_info["rollout_reward_scores"] = rollout_reward_scores
 
+        # Use skip_special_tokens=False to preserve chat-template markers
+        # (<|im_start|>, <|im_end|>) that _find_last_assistant_response relies on
+        # for correctly locating the final assistant turn in multi-turn conversations.
         response_str = await self.loop.run_in_executor(
-            None, lambda: self.tokenizer.decode(valid_response_ids, skip_special_tokens=True)
+            None,
+            lambda: self.tokenizer.decode(valid_response_ids, skip_special_tokens=False).replace("<|endoftext|>", ""),
         )
 
         extra_reward_kwargs = (

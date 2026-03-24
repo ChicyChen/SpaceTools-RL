@@ -387,8 +387,11 @@ class RayPPOTrainer:
         except Exception as e:
             print(f"Warning: Could not set total_training_steps in config. Structure missing? Error: {e}")
 
-    def _dump_generations(self, inputs, outputs, gts, scores, reward_extra_infos_dict, dump_path):
-        """Dump rollout/validation samples as JSONL."""
+    def _dump_generations(
+        self, inputs, outputs, gts, scores, reward_extra_infos_dict, dump_path,
+        messages=None, multi_modal_data=None,
+    ):
+        """Dump rollout/validation samples as JSONL, optionally saving images."""
         os.makedirs(dump_path, exist_ok=True)
         filename = os.path.join(dump_path, f"{self.global_steps}.jsonl")
 
@@ -401,14 +404,37 @@ class RayPPOTrainer:
             "step": [self.global_steps] * n,
         }
 
+        # Include messages if present
+        if messages is not None and len(messages) == n:
+            base_data["messages"] = messages
+
         for k, v in reward_extra_infos_dict.items():
             if len(v) == n:
                 base_data[k] = v
 
+        # Save images from multi_modal_data if present
+        if multi_modal_data is not None and len(multi_modal_data) > 0:
+            from PIL import Image
+
+            images_dir = os.path.join(dump_path, f"images_{self.global_steps}")
+            os.makedirs(images_dir, exist_ok=True)
+            for sample_idx, mmd in enumerate(multi_modal_data):
+                if mmd and isinstance(mmd, dict) and "image" in mmd:
+                    image_list = mmd.get("image")
+                    if not isinstance(image_list, list):
+                        image_list = [image_list]
+                    for img_idx, image_data in enumerate(image_list):
+                        if image_data is not None and hasattr(image_data, "save"):
+                            try:
+                                img_path = os.path.join(images_dir, f"s{sample_idx:03d}_img{img_idx:04d}.png")
+                                image_data.save(img_path)
+                            except Exception as e:
+                                print(f"Warning: Could not save image: {e}")
+
         lines = []
         for i in range(n):
             entry = {k: v[i] for k, v in base_data.items()}
-            lines.append(json.dumps(entry, ensure_ascii=False))
+            lines.append(json.dumps(entry, ensure_ascii=False, default=str))
 
         with open(filename, "w") as f:
             f.write("\n".join(lines) + "\n")
@@ -427,7 +453,11 @@ class RayPPOTrainer:
         """
         with marked_timer("dump_rollout_generations", timing_raw, color="green"):
             inputs = self.tokenizer.batch_decode(batch.batch["prompts"], skip_special_tokens=True)
-            outputs = self.tokenizer.batch_decode(batch.batch["responses"], skip_special_tokens=True)
+            # Use skip_special_tokens=False to preserve tool call tokens
+            outputs = [
+                text.replace("<|endoftext|>", "")
+                for text in self.tokenizer.batch_decode(batch.batch["responses"], skip_special_tokens=False)
+            ]
             scores = batch.batch["token_level_scores"].sum(-1).cpu().tolist()
             sample_gts = [item.non_tensor_batch.get("reward_model", {}).get("ground_truth", None) for item in batch]
 
@@ -445,6 +475,12 @@ class RayPPOTrainer:
                 scores=scores,
                 reward_extra_infos_dict=reward_extra_infos_to_dump,
                 dump_path=rollout_data_dir,
+                messages=batch.non_tensor_batch.get("messages") if "messages" in batch.non_tensor_batch else None,
+                multi_modal_data=(
+                    batch.non_tensor_batch.get("multi_modal_data")
+                    if "multi_modal_data" in batch.non_tensor_batch
+                    else None
+                ),
             )
 
     def _maybe_log_val_generations(self, inputs, outputs, scores):
@@ -506,6 +542,8 @@ class RayPPOTrainer:
         sample_scores = []
         sample_turns = []
         sample_uids = []
+        sample_messages = []  # Collect messages for multimodal logging
+        sample_multi_modal_data = []  # Collect multi_modal_data for image saving
 
         for test_data in self.val_dataloader:
             test_batch = DataProto.from_single_dict(test_data)
@@ -557,11 +595,15 @@ class RayPPOTrainer:
             print("validation generation end")
 
             # Store generated outputs
+            # Use skip_special_tokens=False to preserve tool call tokens in the output
             output_ids = test_output_gen_batch.batch["responses"]
-            output_texts = [self.tokenizer.decode(ids, skip_special_tokens=True) for ids in output_ids]
+            output_texts = [
+                self.tokenizer.decode(ids, skip_special_tokens=False).replace("<|endoftext|>", "")
+                for ids in output_ids
+            ]
             sample_outputs.extend(output_texts)
 
-            test_batch = test_batch.union(test_output_gen_batch)
+            test_batch = test_batch.union(test_output_gen_batch, override_keys=["multi_modal_data"])
             test_batch.meta_info["validate"] = True
 
             # Store original inputs
@@ -586,6 +628,28 @@ class RayPPOTrainer:
                 else:
                     reward_extra_infos_dict[key].extend(values if isinstance(values, list) else [values])
 
+            # Collect extra_info metadata (image paths, answers, indices)
+            if "extra_info" in test_batch.non_tensor_batch:
+                extra_infos = test_batch.non_tensor_batch["extra_info"]
+                for ei in extra_infos:
+                    if isinstance(ei, dict):
+                        img_val = ei.get("image")
+                        reward_extra_infos_dict["image"].append(img_val if isinstance(img_val, str) else None)
+                        reward_extra_infos_dict["answer"].append(ei.get("answer"))
+                        reward_extra_infos_dict["index"].append(ei.get("index"))
+                    else:
+                        reward_extra_infos_dict["image"].append(None)
+                        reward_extra_infos_dict["answer"].append(None)
+                        reward_extra_infos_dict["index"].append(None)
+
+            # Collect messages for multimodal logging
+            if "messages" in test_batch.non_tensor_batch:
+                sample_messages.extend(test_batch.non_tensor_batch["messages"])
+
+            # Collect multi_modal_data (includes tool-generated images)
+            if "multi_modal_data" in test_batch.non_tensor_batch:
+                sample_multi_modal_data.extend(test_batch.non_tensor_batch["multi_modal_data"])
+
             # collect num_turns of each prompt
             if "__num_turns__" in test_batch.non_tensor_batch:
                 sample_turns.append(test_batch.non_tensor_batch["__num_turns__"])
@@ -604,6 +668,8 @@ class RayPPOTrainer:
                 scores=sample_scores,
                 reward_extra_infos_dict=reward_extra_infos_dict,
                 dump_path=val_data_dir,
+                messages=sample_messages if sample_messages else None,
+                multi_modal_data=sample_multi_modal_data if sample_multi_modal_data else None,
             )
 
         for key_info, lst in reward_extra_infos_dict.items():
@@ -1327,7 +1393,7 @@ class RayPPOTrainer:
                             self.checkpoint_manager.sleep_replicas()
                             if curr_step_profile:
                                 self.async_rollout_manager.stop_profile()
-                            batch = batch.union(gen_baseline_output)
+                            batch = batch.union(gen_baseline_output, override_keys=["multi_modal_data"])
                             # compute reward model score on batch
                             rm_scores = None
                             if self.use_rm and "rm_scores" not in batch.batch.keys():
@@ -1347,7 +1413,7 @@ class RayPPOTrainer:
                             del rm_scores, gen_baseline_batch, gen_baseline_output
                     # repeat to align with repeated responses in rollout
                     batch = batch.repeat(repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True)
-                    batch = batch.union(gen_batch_output)
+                    batch = batch.union(gen_batch_output, override_keys=["multi_modal_data"])
 
                     if "response_mask" not in batch.batch.keys():
                         batch.batch["response_mask"] = compute_response_mask(batch)

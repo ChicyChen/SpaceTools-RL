@@ -316,6 +316,13 @@ class TaskRunner:
         # Used for multimodal LLM, could be None
         processor = hf_processor(local_path, trust_remote_code=trust_remote_code, use_fast=True)
 
+        # Apply custom chat template if provided in the config
+        custom_template = config.actor_rollout_ref.model.get("custom_chat_template", None)
+        if custom_template:
+            tokenizer.chat_template = custom_template
+            if processor is not None:
+                processor.chat_template = custom_template
+
         resource_pool_manager = self.init_resource_pool_mgr(config)
 
         from verl.utils.dataset.rl_dataset import collate_fn

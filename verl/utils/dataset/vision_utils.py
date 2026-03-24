@@ -17,23 +17,54 @@ from typing import Optional
 
 import torch
 from PIL import Image
+from torchvision import transforms
+from torchvision.transforms.functional import resize as tv_resize
+
+# Cap the largest dimension to this value when down-scaling images for RL training.
+# Keeps token count low without distorting geometry.
+_MAX_SIDE = 512  # pixels
 
 
-def process_image(image: dict | Image.Image, image_patch_size: int = 14) -> Image.Image:
+def _resize_keep_ar(img: Image.Image) -> Image.Image:
+    """Down-scale *img* so that its *largest* side is ``_MAX_SIDE``.
+
+    Keeps aspect ratio intact.  Does **not** up-sample images that are already
+    small enough on both sides.
+    """
+    w, h = img.size
+    longest = max(w, h)
+    if longest <= _MAX_SIDE:
+        return img
+
+    scale = _MAX_SIDE / longest
+    new_size = (int(h * scale), int(w * scale))
+    return tv_resize(img, new_size, interpolation=transforms.InterpolationMode.BICUBIC, antialias=True)
+
+
+def process_image(image: dict | Image.Image | str, image_patch_size: int = 14) -> Image.Image:
     from qwen_vl_utils import fetch_image
 
+    # Handle already-decoded PIL.Image
     if isinstance(image, Image.Image):
-        return image.convert("RGB")
+        img = image.convert("RGB")
+    # Handle string inputs (file paths or data URIs)
+    elif isinstance(image, str):
+        image = {"image": image}
+        img = fetch_image(image)
+    else:
+        # Handle dict representation coming from datasets.Image
+        if "bytes" in image:
+            assert "image" not in image, "Cannot have both `bytes` and `image`"
+            image["image"] = Image.open(BytesIO(image["bytes"]))
 
-    if "bytes" in image:
-        assert "image" not in image, "Cannot have both `bytes` and `image`"
-        image["image"] = Image.open(BytesIO(image["bytes"]))
+        try:
+            img = fetch_image(image, image_patch_size=image_patch_size)
+        except Exception:
+            img = fetch_image(image)
 
-    try:
-        ans = fetch_image(image, image_patch_size=image_patch_size)
-    except Exception:
-        ans = fetch_image(image)
-    return ans
+    # Down-scale if necessary, preserving aspect ratio (never upsample).
+    img = _resize_keep_ar(img)
+    return img
 
 
 VIDEO_FORMAT_HELP = """Currently, we only support the video formats introduced in qwen2-vl.
