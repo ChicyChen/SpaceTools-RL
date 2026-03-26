@@ -67,6 +67,37 @@ toolkit = get_toolkit(router_name="toolshed_router", namespace="toolshed")
 result = toolkit.calculator.add(a=5, b=3)
 ```
 
+## SLURM Wall-Time Resubmission
+
+RL training with full tools typically takes 8-12 hours (~86 steps at ~5-7 min/step), which often exceeds SLURM wall-time limits. The script supports automatic resume: resubmit the same job and it picks up from the latest checkpoint in `OUTPUT_DIR`.
+
+**Setup:** Create a SLURM wrapper script (e.g., `my_job.sh`):
+
+```bash
+#!/bin/bash
+#SBATCH --nodes=2
+#SBATCH --gpus-per-node=8
+#SBATCH --exclusive
+#SBATCH --time=04:00:00
+
+eval "$(conda shell.bash hook)"
+conda activate spacetools-rl
+cd /path/to/SpaceTools-RL
+
+export VERSION=v2
+export OUTPUT_DIR=/path/to/experiment_dir
+export SFT_CHECKPOINT=/path/to/sft_checkpoint
+export ROBOREFER_MODEL=/path/to/RoboRefer-8B-SFT
+export DEPTH_CHECKPOINT=/path/to/depth_pro.pt
+
+source examples/toolshed/run_rl.sh
+```
+
+**Key points:**
+- `run_rl.sh` auto-resumes from the latest checkpoint in `OUTPUT_DIR` — no manual step tracking needed
+- Set `SAVE_FREQ` (default 5) to control checkpoint frequency. More frequent saves reduce wasted work on wall-time kills but increase I/O
+- Resubmit the same wrapper script after a wall-time kill to continue training
+
 ## Architecture
 
 ```

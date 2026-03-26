@@ -62,23 +62,43 @@ else
     echo "=== STARTING FROM SCRATCH ==="
 fi
 
-# Download RL data from HuggingFace
-DATA_DIR="$RL_OUTPUT_DIR/data"
-if [[ ! -d "$DATA_DIR" ]]; then
-    python3 - "$RL_OUTPUT_DIR" <<'DL_PY'
-import sys, os
-from huggingface_hub import snapshot_download
-exp_dir = sys.argv[1]
-snapshot_download("siyich/spacetools-rlpointtools", repo_type="dataset",
-    cache_dir=os.path.join(exp_dir, "hf_cache"), local_dir=os.path.join(exp_dir, "data"))
-snapshot_download("siyich/spacetools-eval-benchmarks", repo_type="dataset",
-    cache_dir=os.path.join(exp_dir, "hf_cache"), local_dir=os.path.join(exp_dir, "eval_data"))
-print("Downloaded RL + eval data")
-DL_PY
-fi
+# Download RL data from HuggingFace (skip if already present)
+TRAIN_PARQ="$RL_OUTPUT_DIR/data/data/train.parquet"
+VAL_PARQ="$RL_OUTPUT_DIR/eval_data/data/robospatial.parquet"
 
-TRAIN_PARQ="$DATA_DIR/data/train.parquet"
-VAL_PARQ="$RL_OUTPUT_DIR/eval_data/robospatial_home_multiturn/test.parquet"
+python3 - "$RL_OUTPUT_DIR" "$TRAIN_PARQ" "$VAL_PARQ" <<'DL_PY'
+import sys, os, time
+from huggingface_hub import snapshot_download
+exp_dir, train_parq, val_parq = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def download_with_retry(repo_id, local_dir, max_retries=3):
+    for attempt in range(max_retries):
+        try:
+            snapshot_download(repo_id, repo_type="dataset",
+                cache_dir=os.path.join(exp_dir, "hf_cache"), local_dir=local_dir)
+            return
+        except Exception as e:
+            if attempt < max_retries - 1:
+                wait = 30 * (attempt + 1)
+                print(f"Download failed ({e}), retrying in {wait}s...", flush=True)
+                time.sleep(wait)
+            else:
+                raise
+
+if os.path.isfile(train_parq):
+    print(f"RL data already present: {train_parq}")
+else:
+    print("Downloading RL data: siyich/spacetools-rlpointtools")
+    download_with_retry("siyich/spacetools-rlpointtools", os.path.join(exp_dir, "data"))
+
+if os.path.isfile(val_parq):
+    print(f"Eval data already present: {val_parq}")
+else:
+    print("Downloading eval data: siyich/spacetools-eval-benchmarks")
+    download_with_retry("siyich/spacetools-eval-benchmarks", os.path.join(exp_dir, "eval_data"))
+
+print("All data ready")
+DL_PY
 
 # Start Ray + Toolshed (roborefer only)
 ray stop --force 2>/dev/null || true; sleep 5

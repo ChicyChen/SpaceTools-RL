@@ -58,9 +58,9 @@ GRPO training with live Toolshed tool execution. Takes an SFT checkpoint (produc
 | Variable | Default | Description |
 |---|---|---|
 | `VERSION` | `v1` | `v1` (7 tools) or `v2` (8 tools + mock_robot) |
-| `OUTPUT_DIR` | `experiments/rl_<version>_<timestamp>` | Output directory |
-| `NUM_GPUS` | `8` | Total GPUs |
-| `TRAIN_GPUS` | `6` | GPUs for training (rest used by tool actors) |
+| `OUTPUT_DIR` | `experiments/rl_<version>_<timestamp>` | Output directory (reuse for resume) |
+| `GPUS_PER_NODE` | `8` | GPUs per node |
+| `SAVE_FREQ` | `5` | Checkpoint save frequency in steps (-1 to disable) |
 
 **Usage:**
 
@@ -76,6 +76,21 @@ DEPTH_CHECKPOINT=/path/to/depth_pro.pt \
 VERSION=v2 SFT_CHECKPOINT=... ROBOREFER_MODEL=... DEPTH_CHECKPOINT=... \
     bash examples/toolshed/run_rl.sh
 ```
+
+**SLURM (multi-node, wall-time resubmission):**
+
+The script requires 2 nodes and must be launched via SLURM. Training typically takes 8-12 hours (~86 steps at ~5-7 min/step), which may exceed wall-time limits. The script auto-resumes from the latest checkpoint in `OUTPUT_DIR`, so you can resubmit the same job after a wall-time kill:
+
+```bash
+# Create a wrapper script that sets env vars and sources run_rl.sh,
+# then submit via sbatch:
+sbatch --nodes=2 --gpus-per-node=8 --exclusive --time=4:00:00 my_wrapper.sh
+
+# After wall-time kill, resubmit the same script to resume:
+sbatch --nodes=2 --gpus-per-node=8 --exclusive --time=4:00:00 my_wrapper.sh
+```
+
+See [examples/toolshed/README.md](examples/toolshed/README.md) for a full wrapper example.
 
 ### `run_rl_roborefer.sh` — Roborefer-only RL
 
@@ -136,20 +151,28 @@ Custom reward functions in `verl/utils/reward_score/`:
 
 ---
 
-## GPU Allocation
+## GPU Allocation (2 Nodes)
 
-With 8 GPUs, tool actors consume ~2 GPUs:
+RL training requires 2 nodes (16 GPUs total). Tool actors are packed onto one node via a Ray placement group, and training uses the full second node.
 
-| Tool | GPU |
-|---|---|
-| RoboRefer | 0.6 |
-| VLM (Molmo) | 0.6 |
-| SAM2 | 0.2 |
-| Depth estimator | 0.2 |
-| Bounding box | 0.1 |
-| Grasp generator | 0.1 |
+**Node 1 — Tool actors (8 GPUs):**
 
-Set `TRAIN_GPUS=6` (default) so training uses the remaining GPUs.
+| Tool | Actors | GPU each |
+|---|---|---|
+| RoboRefer | 6 | 0.6 |
+| VLM (Molmo) | 2 | 0.6 |
+| SAM2 | 5 | 0.2 |
+| Depth estimator | 5 | 0.2 |
+| Bounding box | 5 | 0.1 |
+| Grasp generator | 5 | 0.1 |
+| Vision ops | 8 | 0 (CPU) |
+| Mock robot (V2) | 2 | 0 (CPU) |
+
+**Node 2 — Training (8 GPUs):**
+
+FSDP training + sglang rollout engine, using `trainer.n_gpus_per_node=8`.
+
+The script automatically detects the SLURM node allocation and starts a multi-node Ray cluster.
 
 ---
 
